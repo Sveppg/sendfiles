@@ -2,11 +2,6 @@
 
 Dieses Projekt überträgt Dateien über TCP. Die Dateiinhalte werden mit **POET** authentifiziert verschlüsselt. Client und Server vereinbaren für jede Verbindung einen neuen Sitzungsschlüssel über **Libsodium (`crypto_kx`)**. Der Server authentifiziert seinen temporären Schlüsselaustauschschlüssel mit einer **Ed25519-Signatur**.
 
-Die Erweiterungen entsprechen den Aufgaben **10–12**:
-
-- **Aufgabe 10:** Ephemerer Schlüsselaustausch und Ableitung eines POET-Schlüssels.
-- **Aufgabe 11:** Erzeugung eines langfristigen Ed25519-Signaturschlüsselpaars mit `gen_signkey`.
-- **Aufgabe 12:** Signatur des öffentlichen Server-Schlüsselaustauschschlüssels und Überprüfung durch den Client vor Beginn der Dateiübertragung.
 
 ## Voraussetzungen
 
@@ -62,7 +57,7 @@ Das Programm erzeugt zwei Binärdateien im **aktuellen Arbeitsverzeichnis**:
 
 Die Funktionen in `kx.h` lesen `server.pk` und `server.sk` über die dort eingetragenen Dateipfade. **Relative Pfade beziehen sich auf das aktuelle Arbeitsverzeichnis**, nicht auf die Position der ausführbaren Datei.
 
-Bei unveränderten Pfaden `"server.pk"` und `"server.sk"` sollte der Server aus einem Verzeichnis mit `server.sk` gestartet werden, der Client aus einem Verzeichnis mit `server.pk`.
+
 
 ```bash
 # Terminal 1: Server-Verzeichnis
