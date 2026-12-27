@@ -10,18 +10,17 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <sodium.h>
+
 #include "helper.h"
 #include "poet.h"
+#include "kx.h"
 
 
-
-//hardcoded key für enc
-static const byte_t key[KEYLEN] = {
-    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
-};
-
+// maybe method für aes
+//byte_t *key = rx();
 // local host 
-static int connect_server(void) {
+int connect_server(void) {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) return -1;
     struct sockaddr_in addr = {0};
@@ -35,7 +34,7 @@ static int connect_server(void) {
     return sock;
 }
 
-static int send_file(int fd, int sock, const char *name) {
+int send_file(int fd, int sock, const char *name, const byte_t key[KEYLEN]) {
     size_t name_len = strlen(name);
     if (name_len == 0 || name_len > MAX_FILENAME_LEN) return -1;
 
@@ -57,7 +56,7 @@ static int send_file(int fd, int sock, const char *name) {
     if (n < 0) return -1;
 
     // enc final muss komplette byte länge empfangen
-    while (n == BLOCKLEN) {
+    while (n == BLOCKLEN) { 
         ssize_t following = read_until_eof_or_full(fd, next, BLOCKLEN);
         if (following < 0) return -1;
         if (following == 0) break; // final block
@@ -78,24 +77,77 @@ static int send_file(int fd, int sock, const char *name) {
     return 0;
 }
 
+
 int main(int argc, char **argv) {
+
+    // Pruefen, ob ein Dateiname uebergeben wurde
     if (argc != 2) {
         fprintf(stderr, "Usage: %s <file>\n", argv[0]);
         return EXIT_FAILURE;
     }
+
+    // Libsodium initialisieren
+    if (sodium_init() < 0) {
+        fprintf(stderr, "Libsodium initialization failed\n");
+        return EXIT_FAILURE;
+    }
+
+    // Dateinamen aus dem Pfad extrahieren
     char *copy = strdup(argv[1]);
-    if (!copy) return EXIT_FAILURE;
+    if (!copy)
+        return EXIT_FAILURE;
+
     const char *name = basename(copy);
+
+    // Datei zum Lesen oeffnen
     int fd = open(argv[1], O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { perror("open input"); free(copy); return EXIT_FAILURE; }
+
+    if (fd < 0) {
+        perror("open input");
+        free(copy);
+        return EXIT_FAILURE;
+    }
+
+    // TCP-Verbindung zum Server herstellen
     int sock = connect_server();
-    if (sock < 0) { perror("connect"); close(fd); free(copy); return EXIT_FAILURE; }
-    int result = send_file(fd, sock, name);
-    // error handler für result von fd, schau das die datei nicht schon besteht
-    if (result != 0) fprintf(stderr, "Upload failed (or tag/file rejected by server)\n");
-    else printf("Upload authenticated and saved: %s\n", name);
+
+    if (sock < 0) {
+        perror("connect");
+        close(fd);
+        free(copy);
+        return EXIT_FAILURE;
+    }
+
+    // Speicher fuer den POET-Sitzungsschluessel
+    byte_t key[KEYLEN] = {0};
+
+    // 1. Libsodium-Schluesselaustausch
+    int result = kx_client(sock, key);
+
+    if (result != 0) {
+        fprintf(stderr, "Key exchange failed\n");
+    } else {
+
+        // 2. Datei mit dem ausgehandelten
+        //    Sitzungsschluessel verschluesseln
+        result = send_file(fd, sock, name, key);
+    }
+
+    // Sitzungsschluessel sicher aus dem RAM entfernen
+    sodium_memzero(key, sizeof(key));
+
+    // Ergebnis ausgeben
+    if (result != 0) {
+        fprintf(stderr,
+                "Upload failed (or tag/file rejected by server)\n");
+    } else {
+        printf("Upload authenticated and saved: %s\n", name);
+    }
+
+    // Ressourcen freigeben
     close(sock);
     close(fd);
     free(copy);
+
     return result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

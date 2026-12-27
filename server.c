@@ -15,13 +15,9 @@
 
 #include "helper.h"
 #include "poet.h"
+#include "kx.h"
 
-// hard coded key
-static const byte_t key[KEYLEN] = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-};
-
-// struct für upload datei: 
+// Eine Datei und die dazugehoerigen Ressourcen pro Upload.
 typedef struct {
     int encrypted_fd;
     int plain_fd;
@@ -31,9 +27,9 @@ typedef struct {
     bool temp_created;
 } upload_t;
 
-// read_exact() und write_all() von helper
+// read_exact() und write_all() kommen aus helper.h.
 
-// pfad namen überprüfen, kommatrennung, leerzeichen und zeileumbruh
+// Keine Pfadtrenner, NUL-Zeichen, Steuerzeichen oder Punktverzeichnisse.
 static bool valid_filename(const byte_t *name, size_t len) {
     if (len == 0 || (len == 1 && name[0] == '.') ||
         (len == 2 && name[0] == '.' && name[1] == '.')) return false;
@@ -44,7 +40,6 @@ static bool valid_filename(const byte_t *name, size_t len) {
     return true;
 }
 
-// upload initail, schaut ob struct passt
 static void init_upload(upload_t *u) {
     memset(u, 0, sizeof(*u));
     u->encrypted_fd = -1;
@@ -52,7 +47,7 @@ static void init_upload(upload_t *u) {
     strcpy(u->temp_name, ".poet-upload-XXXXXX");
 }
 
-// cleanup nach upload: fd's closed und unlink etc.
+// Zentraler Cleanup: wird genau einmal nach der Verarbeitung aufgerufen.
 static void cleanup_upload(upload_t *u) {
     if (u->plain_fd >= 0) close(u->plain_fd);
     if (u->encrypted_fd >= 0) close(u->encrypted_fd);
@@ -61,12 +56,11 @@ static void cleanup_upload(upload_t *u) {
 }
 
 // Der Sender signalisiert das Ende mit shutdown(sock, SHUT_WR).
-// Die letzte taglen bytes sind auth
+// Die letzten TAGLEN Bytes sind der POET-Authentifizierungs-Tag.
 static int receive_payload(int sock, int fd, uint64_t *payload_len) {
     byte_t buffer[BUF_LEN];
     *payload_len = 0;
-    // endlessloop  -> wird erst verlassen wenn taglen passt
-    while(1){
+    for (;;) {
         ssize_t n = read(sock, buffer, sizeof(buffer));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return -1;
@@ -78,29 +72,25 @@ static int receive_payload(int sock, int fd, uint64_t *payload_len) {
     return *payload_len >= TAGLEN ? 0 : -1;
 }
 
-// header lesen mit header, len und name
+// Liest den vollstaendigen Header: IV (16), Dateinamenlaenge (1), Dateiname.
 static int receive_header(int sock, byte_t *header,
                           size_t *header_len, char *filename) {
-    // error blocks: wenn name/name_len oder header nicht passt return -1
     if (read_exact(sock, header, BLOCKLEN + 1) < 0) return -1;
     size_t name_len = header[BLOCKLEN];
     if (name_len == 0 || name_len > MAX_FILENAME_LEN) return -1;
     if (read_exact(sock, header + BLOCKLEN + 1, name_len) < 0) return -1;
     if (!valid_filename(header + BLOCKLEN + 1, name_len)) return -1;
-
-// ansonsten copy
     memcpy(filename, header + BLOCKLEN + 1, name_len);
     filename[name_len] = '\0';
     *header_len = BLOCKLEN + 1 + name_len;
     return 0;
 }
 
-
-// nur decoding, decrypt folgt in decrypt_final
-// .enc nur temp
+// POET decodiert alle Bloecke. Authentifizierung erfolgt in decrypt_final().
+// Die Ausgabedatei ist bis zur erfolgreichen Pruefung nur temporaer.
 static int decrypt_payload(int encrypted_fd, int plain_fd,
                            const byte_t *header, size_t header_len,
-                           uint64_t payload_len) {
+                           uint64_t payload_len, const byte_t key[KEYLEN]) {
     uint64_t cipher_len = payload_len - TAGLEN;
     uint64_t preceding = cipher_len == 0 ? 0 : (cipher_len - 1) / BLOCKLEN;
     size_t final_len = (size_t)(cipher_len - preceding * BLOCKLEN);
@@ -119,23 +109,19 @@ static int decrypt_payload(int encrypted_fd, int plain_fd,
     }
     if (read_exact(encrypted_fd, c, final_len) < 0) return -1;
     if (read_exact(encrypted_fd, tag, TAGLEN) < 0) return -1;
-    
-    // decrypt_final
     if (decrypt_final(&ctx, c, final_len, tag, m) != SUCCESS) {
-        fprintf(stderr, "POET-Tag nicht mehr gültig, wurde verworfen\n");
+        fprintf(stderr, "POET-Tag ungueltig: Upload verworfen\n");
         return -1;
     }
     if (write_all(plain_fd, m, final_len) < 0) return -1;
     return fsync(plain_fd);
 }
 
-
-// 
+// Bearbeitung: keine eigene Ressourcenfreigabe, nur fruehe Returns.
 static int process_upload(int sock, upload_t *u,
                           const byte_t *header, size_t header_len,
-                          const char *filename) {
+                          const char *filename, const byte_t key[KEYLEN]) {
     // .enc: IV || Ciphertext || Tag
-    // error masks für enc
     if (write_all(u->encrypted_fd, header, BLOCKLEN) < 0) return -1;
     uint64_t payload_len;
     if (receive_payload(sock, u->encrypted_fd, &payload_len) < 0) return -1;
@@ -146,20 +132,20 @@ static int process_upload(int sock, upload_t *u,
     if (fchmod(u->plain_fd, 0600) < 0) return -1;
 
     if (decrypt_payload(u->encrypted_fd, u->plain_fd, header,
-                        header_len, payload_len) < 0) return -1;
+                        header_len, payload_len, key) < 0) return -1;
 
-    // close muss 0 sein sonst kein return
+    // Vor der Veroeffentlichung muss auch close() erfolgreich sein.
     int fd = u->plain_fd;
     u->plain_fd = -1;
     if (close(fd) < 0) return -1;
 
-    // link() error, wenn die file bereits da ist
+    // link() scheitert, wenn die Zieldatei bereits existiert.
+    // Erst ein gueltiger POET-Tag erlaubt die Veroeffentlichung.
     if (link(u->temp_name, filename) < 0) return -1;
     return 0;
 }
 
-
-static int save_and_verify(int sock) {
+static int save_and_verify(int sock, const byte_t key[KEYLEN]) {
     byte_t header[BLOCKLEN + 1 + MAX_FILENAME_LEN];
     char filename[MAX_FILENAME_LEN + 1];
     size_t header_len;
@@ -171,7 +157,7 @@ static int save_and_verify(int sock) {
                        "%s.enc", filename);
     if (len < 0 || (size_t)len >= sizeof(u.encrypted_name)) return -1;
 
-    // O_RDWR damit wur auch lesen können
+    // O_RDWR wird benoetigt, damit wir die .enc-Datei danach lesen koennen.
     u.encrypted_fd = open(u.encrypted_name,
                           O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
                           0600);
@@ -181,7 +167,7 @@ static int save_and_verify(int sock) {
     }
     u.encrypted_created = true;
 
-    int result = process_upload(sock, &u, header, header_len, filename);
+    int result = process_upload(sock, &u, header, header_len, filename, key);
     cleanup_upload(&u);
     return result;
 }
@@ -190,23 +176,27 @@ static void *client_handler(void *ptr) {
     int sock = *(int *)ptr;
     free(ptr);
 
-    // begrenzung von lese zugriff
+    // Verhindert unbegrenztes Blockieren einzelner read()-Aufrufe.
     struct timeval timeout = {.tv_sec = 30};
     (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    byte_t response = save_and_verify(sock) == 0 ? 1 : 0;
-    // MSG_NOSIGNAL verhindert SIGPIPE bei ungültigem client zugriff
+    byte_t key[KEYLEN] = {0};
+    int ok = kx_server(sock, key);
+    if (ok == 0) ok = save_and_verify(sock, key);
+    sodium_memzero(key, sizeof(key));
+    byte_t response = ok == 0 ? 1 : 0;
+    // MSG_NOSIGNAL verhindert SIGPIPE bei vorzeitigem Client-Abbruch.
     (void)send(sock, &response, 1, MSG_NOSIGNAL);
     close(sock);
     return NULL;
 }
 
 int main(void) {
+    if (sodium_init() < 0) return EXIT_FAILURE;
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) { perror("socket"); return EXIT_FAILURE; }
 
     int opt = 1;
-
     (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     struct sockaddr_in addr = {0};
@@ -223,8 +213,7 @@ int main(void) {
     printf("POET server listening on %s:%d\n", SERVER_IP, SERVER_PORT);
     fflush(stdout);
 
-
-    while(true){
+    for (;;) {
         int incoming = accept(sock, NULL, NULL);
         if (incoming < 0) {
             if (errno == EINTR) continue;
