@@ -29,7 +29,7 @@ typedef struct {
 
 // read_exact() und write_all() kommen aus helper.h.
 
-// Keine Pfadtrenner, NUL-Zeichen, Steuerzeichen oder Punktverzeichnisse.
+// Keine Pfadtrenner, NUL-Zeichen, Steuerzeichen oder Punktverzeichnisse
 static bool valid_filename(const byte_t *name, size_t len) {
     if (len == 0 || (len == 1 && name[0] == '.') ||
         (len == 2 && name[0] == '.' && name[1] == '.')) return false;
@@ -47,7 +47,7 @@ static void init_upload(upload_t *u) {
     strcpy(u->temp_name, ".poet-upload-XXXXXX");
 }
 
-// Zentraler Cleanup: wird genau einmal nach der Verarbeitung aufgerufen.
+// generell cleanup für fd und pointer
 static void cleanup_upload(upload_t *u) {
     if (u->plain_fd >= 0) close(u->plain_fd);
     if (u->encrypted_fd >= 0) close(u->encrypted_fd);
@@ -55,8 +55,8 @@ static void cleanup_upload(upload_t *u) {
     if (u->encrypted_created) unlink(u->encrypted_name);
 }
 
-// Der Sender signalisiert das Ende mit shutdown(sock, SHUT_WR).
-// Die letzten TAGLEN Bytes sind der POET-Authentifizierungs-Tag.
+// sender signalisiert das Ende mit shutdown(sock, SHUT_WR)
+// letzte TAGLEN Bytes sind der POET-auth-Tag
 static int receive_payload(int sock, int fd, uint64_t *payload_len) {
     byte_t buffer[BUF_LEN];
     *payload_len = 0;
@@ -72,7 +72,7 @@ static int receive_payload(int sock, int fd, uint64_t *payload_len) {
     return *payload_len >= TAGLEN ? 0 : -1;
 }
 
-// Liest den vollstaendigen Header: IV (16), Dateinamenlaenge (1), Dateiname.
+// liest den vollstaendigen Header: IV (16), Dateinamenlaenge (1), Dateiname
 static int receive_header(int sock, byte_t *header,
                           size_t *header_len, char *filename) {
     if (read_exact(sock, header, BLOCKLEN + 1) < 0) return -1;
@@ -86,7 +86,7 @@ static int receive_header(int sock, byte_t *header,
     return 0;
 }
 
-// POET decodiert alle Bloecke. Authentifizierung erfolgt in decrypt_final().
+// POET decodiert alle Bloecke. Authentifizierung erfolgt in decrypt_final()
 // Die Ausgabedatei ist bis zur erfolgreichen Pruefung nur temporaer.
 static int decrypt_payload(int encrypted_fd, int plain_fd,
                            const byte_t *header, size_t header_len,
@@ -117,7 +117,7 @@ static int decrypt_payload(int encrypted_fd, int plain_fd,
     return fsync(plain_fd);
 }
 
-// Bearbeitung: keine eigene Ressourcenfreigabe, nur fruehe Returns.
+// keine eigene Ressourcenfreigabe, nur fruehe Returns
 static int process_upload(int sock, upload_t *u,
                           const byte_t *header, size_t header_len,
                           const char *filename, const byte_t key[KEYLEN]) {
@@ -134,13 +134,13 @@ static int process_upload(int sock, upload_t *u,
     if (decrypt_payload(u->encrypted_fd, u->plain_fd, header,
                         header_len, payload_len, key) < 0) return -1;
 
-    // Vor der Veroeffentlichung muss auch close() erfolgreich sein.
+    // Vor der return muss close() 1 sein
     int fd = u->plain_fd;
     u->plain_fd = -1;
     if (close(fd) < 0) return -1;
 
     // link() scheitert, wenn die Zieldatei bereits existiert.
-    // Erst ein gueltiger POET-Tag erlaubt die Veroeffentlichung.
+    // Erst ein gueltiger POET-Tag erlaubt return
     if (link(u->temp_name, filename) < 0) return -1;
     return 0;
 }
@@ -157,10 +157,8 @@ static int save_and_verify(int sock, const byte_t key[KEYLEN]) {
                        "%s.enc", filename);
     if (len < 0 || (size_t)len >= sizeof(u.encrypted_name)) return -1;
 
-    // O_RDWR wird benoetigt, damit wir die .enc-Datei danach lesen koennen.
-    u.encrypted_fd = open(u.encrypted_name,
-                          O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
-                          0600);
+    // O_RDWR wird benoetigt, damit wir die .enc-Datei zu lesen
+    u.encrypted_fd = open(u.encrypted_name,O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW,0600);
     if (u.encrypted_fd < 0) {
         perror("create .enc");
         return -1;
@@ -176,7 +174,7 @@ static void *client_handler(void *ptr) {
     int sock = *(int *)ptr;
     free(ptr);
 
-    // Verhindert unbegrenztes Blockieren einzelner read()-Aufrufe.
+    // Verhindert unbeg. Blockieren einzelner read()-Aufrufe
     struct timeval timeout = {.tv_sec = 30};
     (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
@@ -185,7 +183,7 @@ static void *client_handler(void *ptr) {
     if (ok == 0) ok = save_and_verify(sock, key);
     sodium_memzero(key, sizeof(key));
     byte_t response = ok == 0 ? 1 : 0;
-    // MSG_NOSIGNAL verhindert SIGPIPE bei vorzeitigem Client-Abbruch.
+    // MSG_NOSIGNAL verhindert SIGPIPE bei vorzeitigem Client-Abbruch
     (void)send(sock, &response, 1, MSG_NOSIGNAL);
     close(sock);
     return NULL;
@@ -213,7 +211,7 @@ int main(void) {
     printf("POET server listening on %s:%d\n", SERVER_IP, SERVER_PORT);
     fflush(stdout);
 
-    for (;;) {
+    while(true) {
         int incoming = accept(sock, NULL, NULL);
         if (incoming < 0) {
             if (errno == EINTR) continue;
@@ -234,6 +232,7 @@ int main(void) {
             free(p);
             continue;
         }
-        (void)pthread_detach(thread);
+        pthread_detach(thread); 
+
     }
 }

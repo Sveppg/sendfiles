@@ -12,9 +12,7 @@ static int save_key(const char *filename,
                     size_t key_len,
                     mode_t permissions) {
 
-    int fd = open(filename,
-                  O_WRONLY | O_CREAT | O_EXCL,
-                  permissions);
+    int fd = open(filename,O_WRONLY | O_CREAT | O_EXCL,permissions);
 
     if (fd < 0) {
         perror(filename);
@@ -22,8 +20,7 @@ static int save_key(const char *filename,
     }
     size_t written = 0;
     while (written < key_len) {
-        ssize_t n = write(fd, key + written,
-                          key_len - written);
+        ssize_t n = write(fd, key + written,key_len - written);
         if (n <= 0) {
             perror("write");
             close(fd);
@@ -32,18 +29,15 @@ static int save_key(const char *filename,
         }
         written += (size_t)n;
     }
-
     if (close(fd) != 0) {
         perror("close");
         unlink(filename);
         return -1;
     }
-
     return 0;
 }
 
-int main(void) {
-
+int main() {
     if (sodium_init() < 0) {
         fprintf(stderr, "Libsodium initialization failed\n");
         return EXIT_FAILURE;
